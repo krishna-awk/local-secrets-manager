@@ -1,0 +1,43 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>Local AWS Secrets Manager Clone</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="container">
+    <h1>Local AWS Secrets Manager Clone</h1>
+
+    <div class="card">
+      <h2>Create Secret</h2>
+
+      <input id="name" type="text" placeholder="Secret Name" />
+      <textarea id="value" placeholder="Secret Value"></textarea>
+
+      <button onclick="createSecret()">Create Secret</button>
+    </div>
+
+    <div class="card">
+      <h2>Secrets</h2>
+
+      <input id="search" type="text" placeholder="Search secrets..." onkeyup="renderSecrets()" />
+
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Value</th>
+            <th>Updated</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="secretTable"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+node_modules/
+secrets.db
+secrets.db-wal
+secrets.db-shm

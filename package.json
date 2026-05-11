@@ -1,0 +1,16 @@
+{
+  "name": "local-secrets-manager",
+  "version": "1.0.0",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "smoke:aws": "node client-example/client.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.1045.0"
+  }
+}
