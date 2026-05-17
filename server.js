@@ -1,57 +1,20 @@
 
 const express = require("express");
-const Database = require("better-sqlite3");
+const SqlDatabase = require("./sqldb");
 const crypto = require("crypto");
 const path = require("path");
+const fs = require("fs");
 
 const app = express();
-const PORT = Number(process.env.PORT || 6000);
+const PORT = Number(process.env.PORT || 6001);
 const AWS_REGION = process.env.AWS_REGION || "us-east-1";
 const AWS_ACCOUNT_ID = process.env.AWS_ACCOUNT_ID || "000000000000";
 
-const db = new Database("secrets.db");
-db.pragma("journal_mode = WAL");
-db.pragma("foreign_keys = ON");
+const DB_DIR = path.join(__dirname, "..", "Database");
+const DB_PATH = path.join(DB_DIR, "secrets.db");
+if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true });
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS secrets (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT UNIQUE NOT NULL,
-  value TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS secret_versions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  secret_id INTEGER NOT NULL,
-  version_id TEXT NOT NULL,
-  secret_value TEXT NOT NULL,
-  is_binary INTEGER NOT NULL DEFAULT 0,
-  version_stages TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  UNIQUE(secret_id, version_id),
-  FOREIGN KEY(secret_id) REFERENCES secrets(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_secret_versions_secret_id_created_at
-ON secret_versions(secret_id, created_at DESC);
-`);
-
-function hasColumn(tableName, columnName) {
-  return db
-    .prepare(`PRAGMA table_info(${tableName})`)
-    .all()
-    .some((column) => column.name === columnName);
-}
-
-if (!hasColumn("secrets", "description")) {
-  db.prepare("ALTER TABLE secrets ADD COLUMN description TEXT NOT NULL DEFAULT ''").run();
-}
-
-if (!hasColumn("secrets", "deleted_at")) {
-  db.prepare("ALTER TABLE secrets ADD COLUMN deleted_at TEXT").run();
-}
+const db = new SqlDatabase(DB_PATH);
 
 app.use(
   express.json({
@@ -241,6 +204,50 @@ function requireNonEmptyString(value, fieldName) {
   }
 
   return value.trim();
+}
+
+function normalizeUiSecretValue(value) {
+  if (value === undefined || value === null) {
+    throw createAwsError("ValidationException", "value is required.");
+  }
+
+  if (typeof value === "object") {
+    if (Array.isArray(value)) {
+      throw createAwsError("ValidationException", "value must be a JSON object, not an array.");
+    }
+
+    try {
+      return JSON.stringify(value);
+    } catch {
+      throw createAwsError("ValidationException", "value must be valid JSON data.");
+    }
+  }
+
+  if (typeof value !== "string") {
+    throw createAwsError("ValidationException", "value must be a string or JSON object.");
+  }
+
+  const trimmed = value.trim();
+
+  if (!trimmed) {
+    throw createAwsError("ValidationException", "value must be a non-empty string.");
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed);
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw createAwsError("ValidationException", "value must be a JSON object.");
+    }
+
+    return JSON.stringify(parsed);
+  } catch (error) {
+    if (error instanceof AwsError) {
+      throw error;
+    }
+
+    throw createAwsError("ValidationException", "value must be a valid JSON object.");
+  }
 }
 
 function decodeNextToken(nextToken) {
@@ -568,8 +575,6 @@ const backfillLegacyVersions = db.transaction(() => {
   }
 });
 
-backfillLegacyVersions();
-
 function formatSecretListEntry(secret) {
   return {
     ARN: buildArn(secret.name),
@@ -823,9 +828,9 @@ app.get("/api/secrets", (req, res) => {
 app.post("/create", (req, res) => {
   try {
     const name = requireNonEmptyString(req.body.name, "name");
-    const value = typeof req.body.value === "string" ? req.body.value : "";
+    const value = normalizeUiSecretValue(req.body.value);
 
-    createSecretRecord({
+    const secret = createSecretRecord({
       name,
       description: "",
       rawValue: value,
@@ -833,7 +838,7 @@ app.post("/create", (req, res) => {
       versionId: crypto.randomUUID()
     });
 
-    res.json({ success: true });
+    res.json({ success: true, id: secret.id, name: secret.name });
   } catch (error) {
     sendApiError(res, error);
   }
@@ -842,7 +847,7 @@ app.post("/create", (req, res) => {
 app.post("/update/:id", (req, res) => {
   try {
     const secret = getSecretByUiId(req.params.id);
-    const value = typeof req.body.value === "string" ? req.body.value : "";
+    const value = normalizeUiSecretValue(req.body.value);
 
     writeSecretVersion(secret, {
       rawValue: value,
@@ -890,8 +895,64 @@ app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "public/index.html"));
 });
 
-app.listen(PORT, () => {
-  console.log("Local Secrets Manager Started");
-  console.log(`UI: http://localhost:${PORT}`);
-  console.log(`AWS SDK Endpoint: http://localhost:${PORT}/aws`);
-});
+// Initialize database and start server
+(async () => {
+  try {
+    await db.initialize();
+    
+    db.pragma("journal_mode = WAL");
+    db.pragma("foreign_keys = ON");
+
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS secrets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT UNIQUE NOT NULL,
+      value TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS secret_versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      secret_id INTEGER NOT NULL,
+      version_id TEXT NOT NULL,
+      secret_value TEXT NOT NULL,
+      is_binary INTEGER NOT NULL DEFAULT 0,
+      version_stages TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(secret_id, version_id),
+      FOREIGN KEY(secret_id) REFERENCES secrets(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_secret_versions_secret_id_created_at
+    ON secret_versions(secret_id, created_at DESC);
+    `);
+
+    function hasColumn(tableName, columnName) {
+      return db
+        .prepare(`PRAGMA table_info(${tableName})`)
+        .all()
+        .some((column) => column.name === columnName);
+    }
+
+    if (!hasColumn("secrets", "description")) {
+      db.prepare("ALTER TABLE secrets ADD COLUMN description TEXT NOT NULL DEFAULT ''").run();
+    }
+
+    if (!hasColumn("secrets", "deleted_at")) {
+      db.prepare("ALTER TABLE secrets ADD COLUMN deleted_at TEXT").run();
+    }
+
+    backfillLegacyVersions();
+
+    app.listen(PORT, () => {
+      console.log("Local Secrets Manager Started");
+      console.log(`UI: http://localhost:${PORT}`);
+      console.log(`AWS SDK Endpoint: http://localhost:${PORT}/aws`);
+    });
+  } catch (err) {
+    console.error("Failed to start server:", err);
+    process.exit(1);
+  }
+})();
+

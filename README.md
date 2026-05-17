@@ -26,21 +26,32 @@ It is not an exact AWS replacement. The main differences are:
 
 ## Features
 
-- SQLite storage
+- SQLite storage via `sql.js` (pure JavaScript, no native build tools)
 - AES-256-GCM encryption
-- AWS SDK compatible JSON endpoint
-- Web UI dashboard
+- AWS SDK compatible JSON endpoint on both `/aws` and `/`
+- Web UI dashboard with REST API endpoints for secret management
 - Create/update/delete secrets
 - Secret version history with `AWSCURRENT` and `AWSPREVIOUS`
 - AWS-style ARN and timestamp responses
 - Search secrets
 - Vanilla JS frontend
+- User logon auto-start via Task Scheduler
 
 ## Prerequisites
 
-- Node.js 20 or newer
+- Node.js
 - npm
-- A free local port, default `6000`
+- A free local port, default `6001`
+
+**Node.js Version Note:** `better-sqlite3` was removed because it needs native compilation and Visual C++ Build Tools on Windows. The project now uses `sql.js`, so it runs without native build steps and works with newer Node.js versions, including Node 26.
+
+Current known-good setup on this machine:
+
+- System Node: `v26.1.0`
+- nvm Node: `v24.15.0`
+- npm: `11.13.0`
+
+The main app runs correctly on Node 26. The server now uses `sql.js` and no longer requires native SQLite bindings. Note: the existing detached launcher script still hardcodes a local Node 24 path on this machine and may need adjustment if you want hidden startup behavior.
 
 ## Setup and Configuration
 
@@ -56,7 +67,7 @@ npm install
 Current PowerShell session:
 
 ```powershell
-$env:PORT = "6000"
+$env:PORT = "6001"
 $env:LOCAL_SECRETS_KEY = "change-this-local-key"
 $env:AWS_REGION = "us-east-1"
 $env:AWS_ACCOUNT_ID = "000000000000"
@@ -64,7 +75,7 @@ $env:AWS_ACCOUNT_ID = "000000000000"
 
 Environment variables:
 
-- `PORT` default `6000`
+- `PORT` default `6001`
 - `LOCAL_SECRETS_KEY` default `local-super-secret-key`
 - `AWS_REGION` default `us-east-1`
 - `AWS_ACCOUNT_ID` default `000000000000`
@@ -77,16 +88,32 @@ npm start
 
 On startup, the app automatically:
 
-- creates `secrets.db` if it does not exist
+- creates the database folder `../Database` if it does not exist
+- creates `../Database/secrets.db` if it does not exist
 - creates the `secrets` and `secret_versions` tables if needed
 - backfills version metadata for older records created before versioning was added
 
+## What Changed To Fix Windows Setup
+
+The original Windows issue was `better-sqlite3` failing to install without Visual C++ Build Tools. The following changes were made:
+
+1. Removed `better-sqlite3`.
+2. Switched storage to `sql.js`, which is pure JavaScript/WebAssembly and does not need native compilation.
+3. Kept SQLite as the storage format, so data is still stored in a `.db` file rather than JSON.
+4. Moved the database out of the repo folder to `../Database/secrets.db`.
+5. Kept AES-256-GCM encryption for secret values.
+6. Updated the detached launcher so the app starts hidden and keeps running after the launching window closes.
+7. Tried Task Scheduler, but domain policy blocked task creation for the current user.
+8. Added user logon auto-start through Task Scheduler only.
+
+This means you do **not** need to remove Node 26 and you do **not** need Visual C++ Build Tools for this project anymore.
+
 ### 4. Open the local endpoints
 
-- UI: `http://localhost:6000`
-- AWS SDK endpoint: `http://localhost:6000/aws`
+- UI: `http://localhost:6001`
+- AWS SDK endpoint: `http://localhost:6001/aws`
 
-The server also accepts AWS JSON requests on `POST /`, which is useful for SDK clients configured with the base endpoint `http://localhost:6000`.
+The server also accepts AWS JSON requests on `POST /`, which is useful for SDK clients configured with the base endpoint `http://localhost:6001`.
 
 ### 5. Configure an AWS SDK client
 
@@ -100,7 +127,7 @@ const {
 
 const client = new SecretsManagerClient({
   region: "us-east-1",
-  endpoint: "http://localhost:6000/aws",
+  endpoint: "http://localhost:6001/aws",
   credentials: {
     accessKeyId: "local",
     secretAccessKey: "local"
@@ -120,6 +147,97 @@ async function run() {
 run();
 ```
 
+### 5.1 Calling code without app changes
+
+If your current code already uses `SecretsManagerClient`, you do not need application code changes. Point the client to the local endpoint by environment or config.
+
+If you want explicit local-plus-AWS switching in code, use this pattern:
+
+```js
+const { SecretsManagerClient, GetSecretValueCommand } = require("@aws-sdk/client-secrets-manager");
+
+function buildSecretsClient(region) {
+  const useLocal = process.env.USE_LOCAL_SECRETS === "true";
+
+  if (!useLocal) {
+    return new SecretsManagerClient({ region });
+  }
+
+  return new SecretsManagerClient({
+    region,
+    endpoint: process.env.LOCAL_SECRETS_ENDPOINT || "http://localhost:6001/aws",
+    credentials: {
+      accessKeyId: process.env.AWS_ACCESS_KEY_ID || "local",
+      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || "local"
+    }
+  });
+}
+
+async function getAWSSecret(secretName, region) {
+  const client = buildSecretsClient(region);
+  const command = new GetSecretValueCommand({ SecretId: secretName });
+  const data = await client.send(command);
+  return JSON.parse(data.SecretString || Buffer.from(data.SecretBinary).toString("ascii"));
+}
+```
+
+Recommended environment variables in local mode:
+
+- `USE_LOCAL_SECRETS=true`
+- `LOCAL_SECRETS_ENDPOINT=http://localhost:6001/aws`
+- `AWS_REGION=us-east-1`
+- `AWS_ACCESS_KEY_ID=local`
+- `AWS_SECRET_ACCESS_KEY=local`
+
+### 5.2 Use this from any other app (command mode)
+
+If you want another Node.js app to use this local server without code changes, set these environment variables before starting that app.
+
+PowerShell example:
+
+```powershell
+$env:USE_LOCAL_SECRETS = "true"
+$env:LOCAL_SECRETS_ENDPOINT = "http://localhost:6001/aws"
+$env:AWS_REGION = "us-east-1"
+$env:AWS_ACCESS_KEY_ID = "local"
+$env:AWS_SECRET_ACCESS_KEY = "local"
+
+node .\server.js
+```
+
+This points AWS SDK calls to localhost and uses placeholder credentials (no real AWS keys needed).
+
+### 5.3 Use this from any other app (manual code mode)
+
+If you prefer to hardcode local behavior in your app code, use this client builder. It automatically uses localhost when `USE_LOCAL_SECRETS=true`.
+
+```js
+const { SecretsManagerClient } = require("@aws-sdk/client-secrets-manager");
+
+function createSecretsClient(region = process.env.AWS_REGION || "us-east-1") {
+  const useLocal = process.env.USE_LOCAL_SECRETS === "true";
+
+  if (!useLocal) {
+    return new SecretsManagerClient({ region });
+  }
+
+  return new SecretsManagerClient({
+    region,
+    endpoint: process.env.LOCAL_SECRETS_ENDPOINT || "http://localhost:6001/aws",
+    credentials: {
+      accessKeyId: "local",
+      secretAccessKey: "local"
+    }
+  });
+}
+```
+
+Important notes:
+
+- Use `http://localhost:6001/aws` as the endpoint for AWS SDK clients.
+- AWS SDK still requires a credentials object, but values can be dummy (`local` / `local`).
+- No AWS IAM user, access key, or secret key is required for local mode.
+
 ### 6. Run the built-in smoke test
 
 ```bash
@@ -133,11 +251,55 @@ Optional environment variables for the sample client:
 
 ### 7. Create a secret manually from the UI
 
-1. Open `http://localhost:6000`
+1. Open `http://localhost:6001`
 2. Enter a secret name such as `db/password`
 3. Enter the secret value
 4. Click create
 5. Use the SDK client or the smoke test to read it back
+
+### 10. Run continuously on Windows
+
+Use a single manual Task Scheduler entry with the detached launcher.
+
+- Program/script: `powershell.exe`
+- Arguments: `-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File "<path-to-repo>\scripts\run-server-detached.ps1"`
+- Trigger: `At log on`
+- Run only when user is logged on
+
+If you prefer a command-line form, use:
+
+```powershell
+schtasks /Create /TN "LocalSecretsManager" /TR 'powershell.exe -WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File "<path-to-repo>\scripts\run-server-detached.ps1"' /SC ONLOGON /RL LIMITED /F
+```
+
+This is the only scheduler configuration required for this app. Do not add unrelated DynamoDB or other task entries here.
+
+#### Manual start now
+
+```powershell
+.\scripts\run-server-detached.ps1
+```
+
+#### Can I restart and see it?
+
+Yes. After you sign out and sign back in, or reboot Windows, the scheduled task should launch the app automatically for your user account.
+
+After restart/logon, verify it with either of these:
+
+- Open `http://localhost:6001`
+- Run `netstat -ano | findstr ":6001"`
+
+#### Manual start now
+
+```powershell
+.\scripts\run-server-detached.ps1
+```
+
+
+
+Server logs are written to:
+
+- `logs/server.log`
 
 ### 8. Call the AWS-compatible HTTP API directly
 
@@ -168,8 +330,14 @@ X-Amz-Target: secretsmanager.CreateSecret
 
 ### 9. Stop or reset the local instance
 
-- Stop the server with `Ctrl+C`
-- Delete `secrets.db` if you want a clean local reset
+- If started in a visible terminal, stop the server with `Ctrl+C`
+- If started with `run-server-detached.ps1`, stop it with PowerShell:
+
+```powershell
+Get-Process node | Stop-Process -Force
+```
+
+- Delete `../Database/secrets.db` if you want a clean local reset
 
 ## Database Schema
 

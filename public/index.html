@@ -3,38 +3,43 @@
 <html>
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Local AWS Secrets Manager Clone</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <div class="container">
-    <h1>Local AWS Secrets Manager Clone</h1>
-
-    <div class="card">
-      <h2>Create Secret</h2>
-
-      <input id="name" type="text" placeholder="Secret Name" />
-      <textarea id="value" placeholder="Secret Value"></textarea>
-
-      <button onclick="createSecret()">Create Secret</button>
+    <div class="page-header">
+      <div>
+        <h1>Secrets Manager</h1>
+        <p class="page-subtitle">Local AWS-compatible secrets console</p>
+      </div>
     </div>
 
-    <div class="card">
-      <h2>Secrets</h2>
+    <!-- Create Bar (always visible for adding new secrets) -->
+    <div class="card create-bar">
+      <div class="create-bar-field">
+        <label for="name">Secret</label>
+        <div style="display: flex; gap: 10px;">
+          <select id="envFilter" onchange="onEnvFilterChange()" style="flex: 1;"></select>
+          <input id="name" type="text" placeholder="Type new secret name..." style="flex: 1;" />
+        </div>
+      </div>
+      <div class="create-bar-actions">
+        <button class="primary btn-with-icon" onclick="createSecret()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3H5a2 2 0 0 0-2 2v14l4-4h10a2 2 0 0 0 2-2V5c0-1.1-.9-2-2-2z"/></svg><span>Add</span></button>
+      </div>
+    </div>
 
-      <input id="search" type="text" placeholder="Search secrets..." onkeyup="renderSecrets()" />
+    <div class="card secrets-board">
+      <div class="board-header">
+        <div>
+          <h2>Secrets</h2>
+        </div>
+      </div>
 
-      <table>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Value</th>
-            <th>Updated</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody id="secretTable"></tbody>
-      </table>
+      <div class="secret-layout">
+        <div class="secret-detail-panel" id="selectedSecretPanel"></div>
+      </div>
     </div>
   </div>
 

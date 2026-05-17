@@ -7,7 +7,7 @@
     "smoke:aws": "node client-example/client.js"
   },
   "dependencies": {
-    "better-sqlite3": "^11.7.0",
+    "sql.js": "^1.10.3",
     "express": "^4.21.2"
   },
   "devDependencies": {

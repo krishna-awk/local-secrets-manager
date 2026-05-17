@@ -12,6 +12,14 @@
 ### Frontend
 - Vanilla HTML/CSS/JS dashboard
 - Fetch API for async operations
+- Static assets served from `public/`
+
+### UI Dashboard REST API
+- Provides a separate dashboard API for UI actions
+- `GET /api/secrets` lists current secrets for the UI
+- `POST /create` creates a new secret from the dashboard
+- `POST /update/:id` updates an existing secret value or description
+- `POST /delete/:id` removes a secret from the dashboard
 
 ### AWS Compatibility Layer
 - JSON RPC style endpoint
@@ -70,6 +78,8 @@ Runs locally on:
 - Windows
 - Linux
 - macOS
+
+Default local port for this project is `6001`.
 
 Requires:
 - Node.js
